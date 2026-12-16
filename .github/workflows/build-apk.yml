@@ -1,0 +1,73 @@
+name: Build iStyle Studio APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.2'
+          channel: stable
+          cache: true
+
+      - name: Cache Gradle downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Generate Android platform files
+        run: flutter create --platforms=android --org com.istyle.studio .
+
+      - name: Get dependencies (retry on temporary repository limits)
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4; do
+            if flutter pub get; then exit 0; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            wait_seconds=$((attempt * 20))
+            echo "Dependency download failed; retrying in ${wait_seconds}s (attempt $((attempt + 1))/4)."
+            sleep "$wait_seconds"
+          done
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Build APK (retry on temporary Maven/Gradle rate limits)
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release --no-pub; then exit 0; fi
+            if [ "$attempt" -eq 4 ]; then exit 1; fi
+            wait_seconds=$((attempt * 30))
+            echo "Gradle build failed; cached downloads will be reused. Retrying in ${wait_seconds}s (attempt $((attempt + 1))/4)."
+            sleep "$wait_seconds"
+          done
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: iStyle-Studio-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
